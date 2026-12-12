@@ -11,7 +11,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     let menu = NSMenu()
     var showIcon = UserDefaults.standard.object(forKey: "showIcon") as? Bool ?? true
     var showItem: NSMenuItem!
-    var enabled = true
+    var enabled = UserDefaults.standard.object(forKey: "enabled") as? Bool ?? true
     var btOnly = UserDefaults.standard.bool(forKey: "bluetoothOnly")
     var btItem: NSMenuItem!
     var btConnected = false
@@ -23,8 +23,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
     var buf = Data()
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        toggle = NSMenuItem(title: "Blocking Music", action: #selector(flip), keyEquivalent: "")
-        toggle.state = .on
+        toggle = NSMenuItem(title: "Block Apple Music", action: #selector(flip), keyEquivalent: "")
+        toggle.state = enabled ? .on : .off
         menu.addItem(toggle)
         showItem = NSMenuItem(title: "Show Menu Bar Icon", action: #selector(toggleIcon), keyEquivalent: "")
         showItem.state = .on
@@ -52,6 +52,13 @@ final class Delegate: NSObject, NSApplicationDelegate {
         watchClients()
         killMusic()
         update()
+
+        // Catch clients that die quietly when no new log lines arrive to trigger a prune.
+        Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            guard let self = self, !self.others.isEmpty else { return }
+            self.pruneDeadClients()
+            self.update()
+        }
     }
 
     // MARK: arming. Armed (silent audio + Now Playing info) only while no other app is a Now Playing client.
@@ -156,7 +163,12 @@ final class Delegate: NSObject, NSApplicationDelegate {
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
         String(decoding: data, as: UTF8.self).split(separator: "\n").forEach { handle(line: String($0)) }
-        others = others.filter { kill(pid_t($0.key), 0) == 0 }   // drop clients that have since died
+        pruneDeadClients()
+    }
+
+    // Drop clients whose process has exited (e.g. crashed without mediaremoted logging "Removing").
+    func pruneDeadClients() {
+        others = others.filter { kill(pid_t($0.key), 0) == 0 }
     }
 
     func watchClients() {
@@ -168,7 +180,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
         p.standardError = FileHandle.nullDevice
         pipe.fileHandleForReading.readabilityHandler = { [weak self] h in
             let d = h.availableData
-            guard !d.isEmpty else { return }
+            guard !d.isEmpty else { h.readabilityHandler = nil; return }   // EOF: stop, or this fires in a tight loop
             DispatchQueue.main.async { self?.ingest(d) }
         }
         try? p.run()
@@ -182,6 +194,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
             buf.removeSubrange(buf.startIndex...nl)
             handle(line: line)
         }
+        pruneDeadClients()
         update()
     }
 
@@ -203,6 +216,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
 
     @objc func flip() {
         enabled.toggle()
+        UserDefaults.standard.set(enabled, forKey: "enabled")
         toggle.state = enabled ? .on : .off
         refreshIcon()
         update()

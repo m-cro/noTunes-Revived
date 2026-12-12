@@ -36,6 +36,7 @@ jobs:
         run: |
           APP=noTunesRevived.app
           plutil -lint $APP/Contents/Info.plist
+          test "$(plutil -extract LSMinimumSystemVersion raw $APP/Contents/Info.plist)" = 12.0
           archs=$(lipo -archs $APP/Contents/MacOS/noTunesRevived)
           echo "archs: $archs"
           [[ "$archs" == *arm64* && "$archs" == *x86_64* ]] || { echo "not universal"; exit 1; }
